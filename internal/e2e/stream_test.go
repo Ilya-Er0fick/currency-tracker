@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -110,6 +111,7 @@ func TestPostgresTicksReachWebSocket(t *testing.T) {
 
 	notify(payload("101.25", at+1))
 	initial := read()
+	lastReceived := time.Now()
 	if initial.Type != "tick" || len(initial.Ticks) != 1 {
 		t.Fatalf("unexpected initial tick %+v", initial)
 	}
@@ -117,8 +119,8 @@ func TestPostgresTicksReachWebSocket(t *testing.T) {
 		t.Fatalf("unexpected tick %+v", tick)
 	}
 
-	// Начинаем сразу после отправки, чтобы десять событий попали в один
-	// интервал. PostgreSQL доставляет их по порядку при завершении запроса.
+	// PostgreSQL доставляет события по порядку при завершении запроса.
+	// Рассылка может попасть на середину обработки пачки.
 	burst := []string{"{"}
 	for i := range 10 {
 		burst = append(burst, payload(fmt.Sprint(200+i), at+2+int64(i)))
@@ -126,12 +128,25 @@ func TestPostgresTicksReachWebSocket(t *testing.T) {
 	if _, err := publisher.Exec(ctx, "SELECT pg_notify($1, value) FROM unnest($2::text[]) AS value", stream.TickChannel, burst); err != nil {
 		t.Fatal(err)
 	}
-	next := read()
-	if next.Type != "tick" || len(next.Ticks) != 1 {
-		t.Fatalf("unexpected burst result %+v", next)
-	}
-	if tick := next.Ticks[0]; tick.Symbol != "BTC" || tick.Price != "209" || tick.At != at+11 {
-		t.Fatalf("expected last tick after an invalid payload, got %+v", tick)
+	lastPrice := 199
+	for lastPrice != 209 {
+		next := read()
+		received := time.Now()
+		if next.Type != "tick" || len(next.Ticks) != 1 {
+			t.Fatalf("unexpected burst result %+v", next)
+		}
+		tick := next.Ticks[0]
+		price, err := strconv.Atoi(tick.Price)
+		if err != nil || price < 200 || price > 209 || tick.Symbol != "BTC" || tick.At != at+2+int64(price-200) {
+			t.Fatalf("unexpected burst tick %+v", tick)
+		}
+		if price < lastPrice {
+			t.Fatalf("tick price decreased: %d -> %d", lastPrice, price)
+		}
+		if gap := received.Sub(lastReceived); gap < 900*time.Millisecond {
+			t.Fatalf("ticks arrived too close together: %v", gap)
+		}
+		lastPrice, lastReceived = price, received
 	}
 	if after := candleCount(); before != after {
 		t.Errorf("stream changed price_candles count: %d -> %d", before, after)
