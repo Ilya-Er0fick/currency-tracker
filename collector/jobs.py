@@ -210,7 +210,7 @@ class FiatJob(Job):
         else:
             attempts = 1 if state is State.HALF_OPEN else self._attempts
             try:
-                day, prices = await with_retry(
+                day, prices, invalid = await with_retry(
                     lambda: erapi.fetch_prices(self._fetch, [a.symbol for a in assets]),
                     attempts=attempts, deadline=deadline, stop=self._stop,
                     logger=self._logger, what=erapi.NAME, base_delay=self._base_delay,
@@ -221,7 +221,7 @@ class FiatJob(Job):
                                    error_type=type(exc).__name__, error=str(exc))
             else:
                 self._primary.record_success()
-                await self._save_prices(assets, day, prices)
+                await self._save_prices(assets, day, prices, invalid)
                 return True
 
         if self._primary.state is State.OPEN:
@@ -229,10 +229,16 @@ class FiatJob(Job):
         return False
 
     async def _save_prices(self, assets: list[Asset], day: datetime,
-                           prices: dict[str, Decimal]) -> None:
+                           prices: dict[str, Decimal],
+                           invalid: dict[str, str] | None = None) -> None:
+        invalid = invalid or {}
         candles = [flat_candle(a.id, a.resolution, day, prices[a.symbol])
                    for a in assets if a.symbol in prices]
-        missing = sorted(a.symbol for a in assets if a.symbol not in prices)
+        if invalid:
+            self._logger.warning("invalid rates skipped", source=erapi.NAME, rates=invalid)
+        missing = sorted(
+            a.symbol for a in assets if a.symbol not in prices and a.symbol not in invalid
+        )
         if missing:
             self._logger.warning("currencies missing in response", source=erapi.NAME,
                                  symbols=missing)

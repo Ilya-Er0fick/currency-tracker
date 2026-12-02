@@ -120,7 +120,7 @@ ERAPI = {
 
 
 def test_erapi_inverts_and_filters():
-    day, prices = erapi.parse_latest(ERAPI, ["USD", "RUB", "EUR", "BYN"])
+    day, prices, invalid = erapi.parse_latest(ERAPI, ["USD", "RUB", "EUR", "BYN"])
 
     assert day == datetime(2026, 10, 27, tzinfo=timezone.utc)
     assert prices == {
@@ -128,6 +128,7 @@ def test_erapi_inverts_and_filters():
         "RUB": Decimal("0.01190476"),
         "EUR": Decimal("1.08695652"),
     }
+    assert invalid == {}
 
 
 @pytest.mark.parametrize("payload", [
@@ -192,11 +193,11 @@ def test_kline_rejects_values_outside_storage_range(field, value):
 
 
 @pytest.mark.parametrize("bad_rate", [0, "abc", "1e-40"])
-def test_erapi_skips_only_invalid_currency(bad_rate, caplog):
+def test_erapi_skips_only_invalid_currency(bad_rate):
     payload = {**ERAPI, "rates": {**ERAPI["rates"], "RUB": bad_rate}}
-    _, prices = erapi.parse_latest(payload, ["USD", "RUB", "EUR"])
+    _, prices, invalid = erapi.parse_latest(payload, ["USD", "RUB", "EUR"])
     assert prices == {"USD": Decimal("1.00000000"), "EUR": Decimal("1.08695652")}
-    assert "RUB" in caplog.text
+    assert list(invalid) == ["RUB"]
 
 
 def test_erapi_rejects_response_when_all_requested_rates_are_invalid():
